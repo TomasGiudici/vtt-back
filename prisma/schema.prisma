@@ -1,0 +1,174 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum CampaignRole {
+  DM
+  PLAYER
+}
+
+enum AssetKind {
+  PORTRAIT
+  PDF
+  MAP
+}
+
+enum Faction {
+  player
+  ally
+  enemy
+}
+
+model User {
+  id        String           @id @db.Uuid
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  sessions  CampaignMember[]
+  characters Character[]
+  campaigns Campaign[]
+  assets    StoredAsset[]
+}
+
+model Campaign {
+  id        String           @id @default(uuid()) @db.Uuid
+  name      String
+  ownerId   String           @db.Uuid
+  owner     User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  members   CampaignMember[]
+  maps      Map[]
+  encounters Encounter[]
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  @@index([ownerId])
+}
+
+model CampaignMember {
+  campaignId String       @db.Uuid
+  userId     String       @db.Uuid
+  role       CampaignRole @default(PLAYER)
+  campaign   Campaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  @@id([campaignId, userId])
+  @@index([userId])
+}
+
+model StoredAsset {
+  id        String       @id @default(uuid()) @db.Uuid
+  ownerId   String       @db.Uuid
+  owner     User         @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  kind      AssetKind
+  path      String       @unique
+  bytes     Int
+  ready     Boolean      @default(false)
+  character Character[]
+  sheets    CharacterSheet[]
+  maps      Map[]
+  tokens    Token[]
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([ownerId, kind])
+  @@index([updatedAt])
+}
+
+model Character {
+  id        String          @id @default(uuid()) @db.Uuid
+  ownerId   String          @db.Uuid
+  owner     User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name      String
+  imageId   String          @db.Uuid
+  image     StoredAsset     @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  sheet     CharacterSheet?
+  tokens    Token[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([ownerId, createdAt])
+  @@index([imageId])
+}
+
+model CharacterSheet {
+  characterId String      @id @db.Uuid
+  character   Character   @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  pdfId       String      @db.Uuid
+  pdf         StoredAsset @relation(fields: [pdfId], references: [id], onDelete: Restrict)
+  fields      Json        @db.JsonB
+  values      Json        @db.JsonB
+  revision    Int         @default(0)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([pdfId])
+}
+
+model Map {
+  id           String      @id @default(uuid()) @db.Uuid
+  campaignId   String      @db.Uuid
+  campaign     Campaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  name         String
+  imageId      String      @db.Uuid
+  image        StoredAsset @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  width        Float
+  height       Float
+  feetPerPixel Float       @default(0.078125)
+  grid         Json?
+  encounters   Encounter[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([campaignId, createdAt])
+  @@index([imageId])
+}
+
+model Encounter {
+  id           String    @id @default(uuid()) @db.Uuid
+  campaignId   String    @db.Uuid
+  campaign     Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  mapId        String?   @db.Uuid
+  map          Map?      @relation(fields: [mapId], references: [id], onDelete: Cascade)
+  name         String
+  feetPerPixel Float     @default(0.078125)
+  grid         Json?
+  revision     Int       @default(0)
+  tokens       Token[]
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([campaignId, createdAt])
+  @@index([mapId])
+}
+
+model Token {
+  id            String      @db.Uuid
+  encounterId   String      @db.Uuid
+  encounter     Encounter   @relation(fields: [encounterId], references: [id], onDelete: Cascade)
+  characterId   String?     @db.Uuid
+  character     Character?  @relation(fields: [characterId], references: [id], onDelete: SetNull)
+  imageId       String?     @db.Uuid
+  image         StoredAsset? @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  bundledIcon   String?
+  name          String
+  faction       Faction
+  speed         Float
+  sizePx        Float
+  x             Float
+  y             Float
+  movementSpent Float       @default(0)
+  sortOrder     Int
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@id([encounterId, id])
+  @@index([characterId])
+  @@index([imageId])
+}
