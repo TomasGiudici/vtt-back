@@ -6,11 +6,14 @@ import { UsersService } from './users.service'
 @ApiTags('Usuarios')
 @ApiBearerAuth()
 @UseGuards(AuthGuard)
-@Controller('me')
+@Controller()
 class UsersController {
   constructor(private readonly users: UsersService) {}
 
-  @Get()
+  @Get('users')
+  directory() { return this.users.directory() }
+
+  @Get('me')
   profile(@Actor() userId: string) { return this.users.profile(userId) }
 }
 

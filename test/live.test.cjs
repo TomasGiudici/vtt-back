@@ -25,6 +25,9 @@ test('registro de recursos, edición PDF, aislamiento y persistencia desde REST'
   const run = 'Prueba VTT ' + randomUUID()
   const pdf = await PDFDocument.create()
   const page = pdf.addPage()
+  const name = pdf.getForm().createTextField('CharacterName')
+  name.setText(run)
+  name.addToPage(page)
   const speed = pdf.getForm().createTextField('Speed')
   speed.setText('30')
   speed.addToPage(page)
@@ -38,11 +41,11 @@ test('registro de recursos, edición PDF, aislamiento y persistencia desde REST'
     await expectResponse('/me', 200, { token: other })
 
     const registration = new FormData()
-    registration.set('name', run)
     registration.set('image', image, 'portrait.png')
     registration.set('pdf', file, 'sheet.pdf')
     const character = await (await expectResponse('/characters', 201, { method: 'POST', body: registration })).json()
     created.push('/characters/' + character.id)
+    assert.equal(character.name, run)
     assert.equal(character.stats.speed, 30)
     await expectResponse('/characters/' + character.id, 404, { token: other })
     await expectResponse('/files/' + character.imageId + '/url', 404, { token: other })
@@ -84,6 +87,22 @@ test('registro de recursos, edición PDF, aislamiento y persistencia desde REST'
     const persistedBoard = await (await expectResponse(route, 200)).json()
     assert.equal(persistedBoard.tokens[0].x, 27.5)
     assert.equal(persistedBoard.tokens[0].movementSpent, 12.5)
+
+    const invitedUser = await (await expectResponse('/me', 200, { token: other })).json()
+    const directory = await (await expectResponse('/users', 200)).json()
+    assert.ok(directory.some(user => user.id === invitedUser.id))
+    const shared = await (await expectResponse('/encounters', 201, {
+      method: 'POST', body: JSON.stringify({ ...encounter, playerIds: [invitedUser.id, invitedUser.id] }),
+    })).json()
+    const sharedRoute = '/encounters/' + shared.id
+    created.push(sharedRoute)
+    assert.equal(shared.members.length, 2)
+    assert.equal(shared.members.find(member => member.userId === invitedUser.id).role, 'PLAYER')
+    assert.ok(shared.members.some(member => member.role === 'DM'))
+    await expectResponse(sharedRoute, 200, { token: other })
+    await expectResponse('/files/' + character.imageId + '/url', 200, { token: other })
+    await expectResponse(sharedRoute, 200, { token: other, method: 'PUT',
+      body: JSON.stringify({ ...encounter, revision: shared.revision }) })
 
     const maplessCombat = await (await expectResponse('/encounters', 201, {
       method: 'POST', body: JSON.stringify({ ...encounter, mapId: null, tokens: [] }),

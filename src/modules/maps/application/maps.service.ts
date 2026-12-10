@@ -14,6 +14,11 @@ export class MapsService {
     const scale = feetPerPixel ?? defaultMapScale
     const bounds = dimensions && boardDimensions(dimensions, scale)
     if (bounds) this.validateBounds(bounds)
+    if (!file) {
+      if (!bounds) throw new ApplicationError('invalid', 'Ingresá las medidas para crear un mapa sin imagen.')
+      const campaign = await this.campaigns.personal(ownerId)
+      return this.maps.create({ name, campaignId: campaign.id, imageId: null, ...bounds, feetPerPixel: scale })
+    }
     const campaign = await this.campaigns.personal(ownerId)
     const { id, width, height } = await this.storage.upload(ownerId, 'MAP', file)
     return this.maps.create({ name, campaignId: campaign.id, imageId: id, ...(bounds ?? { width, height }), feetPerPixel: scale })

@@ -25,4 +25,5 @@ export const encounterInput = z.object({
   grid: grid.nullable(),
   tokens: z.array(token).max(150).refine((tokens) => new Set(tokens.map((item) => item.id)).size === tokens.length),
 })
+export const encounterCreate = encounterInput.extend({ playerIds: z.array(resourceId).default([]) })
 export const encounterUpdate = encounterInput.extend({ revision: z.number().int().nonnegative() })

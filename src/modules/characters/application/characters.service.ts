@@ -1,8 +1,10 @@
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { ApplicationError } from '../../../shared/application-error'
 import type { AssetStorage } from '../../../shared/ports/asset-storage'
 import { validateUpload } from '../../../shared/files'
 import type { Upload } from '../../../shared/files'
-import { applyEdits, characterStats } from '../../character-sheets/domain/fields'
+import { applyEdits, characterName, characterStats } from '../../character-sheets/domain/fields'
 import type { PdfValue } from '../../character-sheets/domain/fields'
 import type { SheetPdf } from '../../character-sheets/application/sheet-pdf'
 import type { CharacterRecord, CharacterRepository } from './character-repository'
@@ -12,6 +14,8 @@ function summary(character: CharacterRecord) {
 }
 
 export class CharactersService {
+  private template?: Promise<{ file: Upload; parsed: Awaited<ReturnType<SheetPdf['inspect']>> }>
+
   constructor(private readonly characters: CharacterRepository, private readonly storage: AssetStorage, private readonly pdf: SheetPdf) {}
 
   private async owned(ownerId: string, id: string) {
@@ -24,7 +28,7 @@ export class CharactersService {
 
   async get(ownerId: string, id: string) { return summary(await this.owned(ownerId, id)) }
 
-  private async preparePdf(ownerId: string, file: Upload | undefined) {
+  private async inspectPdf(file: Upload | undefined) {
     const bytes = validateUpload(file, 'PDF')
     let parsed: Awaited<ReturnType<SheetPdf['inspect']>>
     try {
@@ -35,15 +39,31 @@ export class CharactersService {
     if (parsed.fields.length > 3000 || parsed.pages > 120 || JSON.stringify(parsed.values).length > 2_000_000) {
       throw new ApplicationError('invalid', 'La ficha contiene demasiadas páginas o campos.')
     }
-    const asset = await this.storage.upload(ownerId, 'PDF', file)
-    return { pdfId: asset.id, values: parsed.values, fields: parsed.fields }
+    return parsed
   }
 
-  async create(ownerId: string, name: string, image: Upload | undefined, pdf: Upload | undefined) {
-    if (!image || !pdf) throw new ApplicationError('invalid', 'Adjuntá una imagen y una ficha PDF.')
-    const sheet = await this.preparePdf(ownerId, pdf)
+  getTemplate() {
+    this.template ??= readFile(resolve(__dirname, '../../../../assets/blank-character-sheet.pdf')).then(async buffer => {
+      const file: Upload = { buffer, size: buffer.length, mimetype: 'application/pdf' }
+      return { file, parsed: await this.inspectPdf(file) }
+    }).catch((error: unknown) => {
+      this.template = undefined
+      throw error
+    })
+    return this.template
+  }
+
+  async create(ownerId: string, image?: Upload, pdf?: Upload, templateEdits?: Record<string, PdfValue>) {
+    if (!image || (!pdf && !templateEdits) || (pdf && templateEdits)) {
+      throw new ApplicationError('invalid', 'Adjuntá una imagen y elegí cargar un PDF o crear una ficha.')
+    }
+    const source = pdf ? { file: pdf, parsed: await this.inspectPdf(pdf) } : await this.getTemplate()
+    const { fields } = source.parsed
+    const values = templateEdits ? applyEdits(fields, source.parsed.values, templateEdits) : source.parsed.values
+    const name = characterName(values)
+    const asset = await this.storage.upload(ownerId, 'PDF', source.file)
     const portrait = await this.storage.upload(ownerId, 'PORTRAIT', image)
-    return summary(await this.characters.create(ownerId, name, portrait.id, sheet))
+    return summary(await this.characters.create(ownerId, name, portrait.id, { pdfId: asset.id, values, fields }))
   }
 
   async update(ownerId: string, id: string, name: string, image?: Upload) {
@@ -64,7 +84,9 @@ export class CharactersService {
 
   async replaceSheet(ownerId: string, id: string, file?: Upload) {
     const original = await this.getSheet(ownerId, id)
-    const replacement = await this.preparePdf(ownerId, file)
+    const { fields, values } = await this.inspectPdf(file)
+    const asset = await this.storage.upload(ownerId, 'PDF', file)
+    const replacement = { pdfId: asset.id, fields, values }
     if (!await this.characters.updateSheet(id, original.revision, replacement)) {
       throw new ApplicationError('conflict', 'La ficha cambió. Volvé a abrirla antes de reemplazarla.')
     }

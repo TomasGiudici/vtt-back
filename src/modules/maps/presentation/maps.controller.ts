@@ -23,7 +23,7 @@ export class MapsController {
 
   @Post()
   @ApiConsumes('multipart/form-data')
-  @ApiBody({ schema: { type: 'object', required: ['name', 'image'], properties: { name: { type: 'string' }, image: file, feetPerPixel: { type: 'number' }, widthFeet: { type: 'number' }, heightFeet: { type: 'number' } } } })
+  @ApiBody({ schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, image: file, feetPerPixel: { type: 'number' }, widthFeet: { type: 'number' }, heightFeet: { type: 'number' } } } })
   @UseInterceptors(FileInterceptor('image', fileLimits))
   create(@Actor() actor: string, @Body('name') name: unknown, @Body('feetPerPixel') rawScale: unknown,
     @Body('widthFeet') widthFeet: unknown, @Body('heightFeet') heightFeet: unknown, @UploadedFile() image?: Upload) {

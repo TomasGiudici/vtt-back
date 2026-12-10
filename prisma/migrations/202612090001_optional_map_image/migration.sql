@@ -1,0 +1,1 @@
+ALTER TABLE public."Map" ALTER COLUMN "imageId" DROP NOT NULL;

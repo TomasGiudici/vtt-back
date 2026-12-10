@@ -10,7 +10,7 @@ export interface MapRecord {
   id: string
   name: string
   campaignId: string
-  imageId: string
+  imageId: string | null
   width: number
   height: number
   feetPerPixel: number

@@ -1,3 +1,4 @@
+import { ApplicationError } from '../../../shared/application-error'
 import { Injectable } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 import { PrismaService } from '../../../infrastructure/persistence/prisma'
@@ -7,25 +8,52 @@ import type { EncounterDetails, EncounterRepository, EncounterTransaction } from
 import type { TokenInput } from '../domain/encounter'
 
 const sheetStats = { select: { values: true } } as const
-const characterProjection = { id: true, name: true, imageId: true, sheet: sheetStats } as const
+const characterProjection = { id: true, ownerId: true, name: true, imageId: true, sheet: sheetStats } as const
+const members = { select: { userId: true, role: true } } as const
+const tokens = { orderBy: { sortOrder: 'asc' }, include: { character: { select: characterProjection } } } as const
+const tokenInput = {
+  id: true, name: true, faction: true, characterId: true, imageId: true, bundledIcon: true,
+  x: true, y: true, sizePx: true, speed: true, movementSpent: true,
+  character: { select: characterProjection },
+} as const
 
-function linkedCharacter({ id, name, imageId, sheet }: { id: string; name: string; imageId: string; sheet: { values: Prisma.JsonValue } | null }) {
-  return { id, name, imageId, values: (sheet?.values ?? {}) as Record<string, PdfValue> }
+function linkedCharacter({ id, ownerId, name, imageId, sheet }: { id: string; ownerId: string; name: string; imageId: string; sheet: { values: Prisma.JsonValue } | null }) {
+  return { id, ownerId, name, imageId, values: (sheet?.values ?? {}) as Record<string, PdfValue> }
+}
+
+function withLinkedCharacters<T extends { tokens: { character: Parameters<typeof linkedCharacter>[0] | null }[] }>(encounter: T | null) {
+  return encounter && {
+    ...encounter,
+    tokens: encounter.tokens.map(({ character, ...token }: T['tokens'][number]) => ({ ...token, character: character && linkedCharacter(character) })),
+  }
 }
 
 class PrismaEncounterTransaction implements EncounterTransaction {
   constructor(private readonly tx: Prisma.TransactionClient) {}
 
-  async hasMap(campaignId: string, mapId: string) {
-    return !!await this.tx.map.findFirst({ where: { id: mapId, campaignId }, select: { id: true } })
+  async hasMap(actorId: string, mapId: string) {
+    return !!await this.tx.map.findFirst({ where: { id: mapId, campaign: { ownerId: actorId } }, select: { id: true } })
   }
 
-  find(ownerId: string, id: string) {
-    return this.tx.encounter.findFirst({ where: { id, campaign: { ownerId } } })
+  async find(ownerId: string, id: string) {
+    return withLinkedCharacters(await this.tx.encounter.findFirst({
+      where: { id, members: { some: { userId: ownerId } } },
+      include: { map: true, tokens: { orderBy: tokens.orderBy, select: tokenInput }, members },
+    }))
   }
 
-  create(campaignId: string, data: EncounterDetails) {
-    return this.tx.encounter.create({ data: { ...data, grid: data.grid ? { ...data.grid } : Prisma.DbNull, campaignId } })
+  async create(campaignId: string, data: EncounterDetails, dm: string, players: string[]) {
+    if (players.length) {
+      const rows = await this.tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM auth.users WHERE deleted_at IS NULL AND id IN (${Prisma.join(players.map(id => Prisma.sql`${id}::uuid`))})`
+      if (rows.length !== players.length) throw new ApplicationError('invalid', 'Un jugador seleccionado ya no está registrado.')
+      await this.tx.user.createMany({ data: rows.map(({ id }) => ({ id })), skipDuplicates: true })
+    }
+    const members = { createMany: { data: [
+      { userId: dm, role: 'DM' as const },
+      ...players.map(userId => ({ userId, role: 'PLAYER' as const })),
+    ] } }
+    return this.tx.encounter.create({ data: { ...data, grid: data.grid ? { ...data.grid } : Prisma.DbNull, campaignId, members } })
   }
 
   async update(id: string, revision: number, data: EncounterDetails) {
@@ -36,13 +64,15 @@ class PrismaEncounterTransaction implements EncounterTransaction {
     return changed.count > 0
   }
 
-  async linkedCharacters(ownerId: string, ids: string[]) {
-    const rows = await this.tx.character.findMany({ where: { id: { in: ids }, ownerId }, select: characterProjection })
+  async linkedCharacters(ownerId: string, ids: string[], encounterId: string) {
+    const rows = await this.tx.character.findMany({ where: { id: { in: ids }, OR: [{ ownerId }, { tokens: { some: { encounterId } } }] }, select: characterProjection })
     return rows.map(linkedCharacter)
   }
 
-  ownedPortraitCount(ownerId: string, ids: string[]) {
-    return this.tx.storedAsset.count({ where: { id: { in: ids }, ownerId, kind: 'PORTRAIT', ready: true } })
+  ownedPortraitCount(ownerId: string, ids: string[], encounterId: string) {
+    return this.tx.storedAsset.count({ where: { id: { in: ids }, OR: [
+      { ownerId }, { tokens: { some: { encounterId } } }, { character: { some: { tokens: { some: { encounterId } } } } },
+    ], kind: 'PORTRAIT', ready: true } })
   }
 
   async replaceTokens(encounterId: string, tokens: TokenInput[]) {
@@ -55,8 +85,8 @@ class PrismaEncounterTransaction implements EncounterTransaction {
     })) })
   }
 
-  async updateMapScale(id: string, feetPerPixel: number, grid: Grid | null) {
-    await this.tx.map.update({ where: { id }, data: { feetPerPixel, grid: grid ? { ...grid } : Prisma.DbNull } })
+  async updateMapGrid(id: string, grid: Grid | null, actorId: string) {
+    await this.tx.map.updateMany({ where: { id, campaign: { ownerId: actorId } }, data: { grid: grid ? { ...grid } : Prisma.DbNull } })
   }
 }
 
@@ -64,25 +94,31 @@ class PrismaEncounterTransaction implements EncounterTransaction {
 export class PrismaEncounterRepository implements EncounterRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  list(ownerId: string) {
-    return this.prisma.encounter.findMany({
-      where: { campaign: { ownerId } }, select: { id: true, name: true, updatedAt: true, mapId: true }, orderBy: { updatedAt: 'desc' },
+  async list(ownerId: string) {
+    const encounters = await this.prisma.encounter.findMany({
+      where: { members: { some: { userId: ownerId } } },
+      select: { id: true, name: true, updatedAt: true, mapId: true, members: { where: { userId: ownerId }, select: { role: true } } },
+      orderBy: { updatedAt: 'desc' },
+    })
+    return encounters.map(({ members, ...encounter }) => ({ ...encounter, isDm: members.some(member => member.role === 'DM') }))
+  }
+
+  footprints(ownerId: string, id: string) {
+    return this.prisma.encounter.findFirst({
+      where: { id, members: { some: { userId: ownerId } } },
+      select: { feetPerPixel: true, members, tokens: { select: { id: true, x: true, y: true, sizePx: true, faction: true, character: { select: { ownerId: true } } } } },
     })
   }
 
   async get(ownerId: string, id: string) {
-    const encounter = await this.prisma.encounter.findFirst({
-      where: { id, campaign: { ownerId } },
-      include: { map: true, tokens: { orderBy: { sortOrder: 'asc' }, include: { character: { select: characterProjection } } } },
-    })
-    return encounter && {
-      ...encounter,
-      tokens: encounter.tokens.map(({ character, ...token }) => ({ ...token, character: character && linkedCharacter(character) })),
-    }
+    return withLinkedCharacters(await this.prisma.encounter.findFirst({
+      where: { id, members: { some: { userId: ownerId } } },
+      include: { members, map: true, tokens },
+    }))
   }
 
   async remove(ownerId: string, id: string) {
-    return (await this.prisma.encounter.deleteMany({ where: { id, campaign: { ownerId } } })).count > 0
+    return (await this.prisma.encounter.deleteMany({ where: { id, members: { some: { userId: ownerId, role: 'DM' } } } })).count > 0
   }
 
   transaction<T>(run: (tx: EncounterTransaction) => Promise<T>) {

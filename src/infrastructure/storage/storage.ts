@@ -98,11 +98,37 @@ export class StorageService implements AssetStorage, OnModuleInit, OnModuleDestr
     return asset
   }
 
+  private fileAccess(ownerId: string) {
+    const encounter = { members: { some: { userId: ownerId } } }
+    return { ready: true, OR: [
+      { ownerId }, { maps: { some: { encounters: { some: encounter } } } },
+      { tokens: { some: { encounter } } }, { character: { some: { tokens: { some: { encounter } } } } },
+    ] }
+  }
+
   async sign(ownerId: string, id: string) {
-    const asset = await this.owned(ownerId, id)
+    const asset = await this.prisma.storedAsset.findFirst({ where: { id, ...this.fileAccess(ownerId) } })
+    if (!asset) throw new NotFoundException('Archivo no encontrado.')
     const { data, error } = await this.bucket(asset.kind).createSignedUrl(asset.path, 120)
     if (error || !data) throw new ServiceUnavailableException('No se pudo abrir el archivo.')
     return { url: data.signedUrl }
+  }
+
+  async signPortraits(ownerId: string, ids: string[]) {
+    const assets = await this.prisma.storedAsset.findMany({
+      where: { id: { in: ids }, kind: 'PORTRAIT', ...this.fileAccess(ownerId) },
+      select: { id: true, path: true },
+    })
+    if (assets.length === 0) return { urls: {} }
+
+    const { data, error } = await this.bucket('PORTRAIT').createSignedUrls(assets.map(asset => asset.path), 120)
+    if (error || !data) throw new ServiceUnavailableException('No se pudieron abrir las imágenes.')
+
+    const byPath = new Map(data.map(item => [item.path, item.error ? null : item.signedUrl]))
+    return { urls: Object.fromEntries(assets.flatMap(({ id, path }) => {
+      const url = byPath.get(path)
+      return url ? [[id, url]] : []
+    })) }
   }
 
   async read(ownerId: string, id: string) {

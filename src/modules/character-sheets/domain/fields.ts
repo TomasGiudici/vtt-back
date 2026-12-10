@@ -36,6 +36,20 @@ export function characterStats(values: Record<string, PdfValue>) {
   }
 }
 
+export function characterName(values: Record<string, PdfValue>) {
+  const names = new Map(Object.entries(values).map(([key, value]) => [
+    key.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]/g, ''), value,
+  ]))
+  for (const key of ['charactername', 'nombredelpersonaje', 'nombrepersonaje', 'charactername2', 'nombredelpersonaje2', 'nombre']) {
+    const value = names.get(key)
+    if (typeof value !== 'string' || !value.trim()) continue
+    const name = value.trim().replace(/\s+/g, ' ')
+    if (name.length <= 100) return name
+    throw new ApplicationError('invalid', 'El nombre en la ficha debe tener hasta 100 caracteres.')
+  }
+  throw new ApplicationError('invalid', 'Completá el campo «Nombre del personaje» en la ficha PDF.')
+}
+
 export function applyEdits(fields: PdfFieldInfo[], saved: Record<string, PdfValue>, edits: Record<string, PdfValue>) {
   const allowed = new Map(fields.map((field) => [field.name, field]))
   const next = { ...saved }

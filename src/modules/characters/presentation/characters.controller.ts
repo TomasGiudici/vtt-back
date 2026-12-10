@@ -10,9 +10,16 @@ import { CharactersService } from '../application/characters.service'
 const filename = (name: string) => name.replace(/[^\p{L}\p{N}_ -]/gu, '_')
 const uploadLimits = { limits: { fileSize: maxUpload, files: 2, fields: 2, fieldSize: 8192 } }
 const binary = { type: 'string', format: 'binary' } as const
+const sheetEdits = z.record(z.string().max(1024), z.union([z.string().max(20000), z.boolean(), z.array(z.string().max(1024)).max(250)]))
+const templateEdits = z.string().transform((value, context) => {
+  try { return JSON.parse(value) as unknown } catch {
+    context.addIssue({ code: 'custom', message: 'La ficha no es válida.' })
+    return z.NEVER
+  }
+}).pipe(sheetEdits).optional()
 const sheetUpdate = z.object({
   revision: z.number().int().nonnegative(),
-  edits: z.record(z.string().max(1024), z.union([z.string().max(20000), z.boolean(), z.array(z.string().max(1024)).max(250)])),
+  edits: sheetEdits,
 })
 
 @ApiTags('Personajes y fichas')
@@ -25,15 +32,28 @@ export class CharactersController {
   @Get()
   list(@Actor() actor: string) { return this.characters.list(actor) }
 
+  @Get('sheet-template')
+  async template() {
+    const { parsed: { fields, values } } = await this.characters.getTemplate()
+    return { fields, values }
+  }
+
+  @Get('sheet-template/pdf')
+  async templatePdf() {
+    const { file } = await this.characters.getTemplate()
+    return new StreamableFile(file.buffer, { type: 'application/pdf' })
+  }
+
   @Get(':id')
   get(@Actor() actor: string, @Param('id') id: string) { return this.characters.get(actor, parse(resourceId, id)) }
 
   @Post()
   @ApiConsumes('multipart/form-data')
-  @ApiBody({ schema: { type: 'object', required: ['name', 'image', 'pdf'], properties: { name: { type: 'string' }, image: binary, pdf: binary } } })
-  @UseInterceptors(FileFieldsInterceptor([{ name: 'image', maxCount: 1 }, { name: 'pdf', maxCount: 1 }], uploadLimits))
-  create(@Actor() actor: string, @Body('name') name: unknown, @UploadedFiles() files?: { image?: Upload[]; pdf?: Upload[] }) {
-    return this.characters.create(actor, parse(title, name), files?.image?.[0], files?.pdf?.[0])
+  @ApiBody({ schema: { type: 'object', required: ['image'], properties: { image: binary, pdf: binary, templateEdits: { type: 'string' } } } })
+  @UseInterceptors(FileFieldsInterceptor([{ name: 'image', maxCount: 1 }, { name: 'pdf', maxCount: 1 }],
+    { limits: { ...uploadLimits.limits, fieldSize: 2_000_000 } }))
+  create(@Actor() actor: string, @Body('templateEdits') edits: unknown, @UploadedFiles() files?: { image?: Upload[]; pdf?: Upload[] }) {
+    return this.characters.create(actor, files?.image?.[0], files?.pdf?.[0], parse(templateEdits, edits))
   }
 
   @Patch(':id')

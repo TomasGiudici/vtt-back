@@ -29,6 +29,7 @@ model User {
   id        String           @id @db.Uuid
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
+  encounters EncounterMember[]
   sessions  CampaignMember[]
   characters Character[]
   campaigns Campaign[]
@@ -116,8 +117,8 @@ model Map {
   campaignId   String      @db.Uuid
   campaign     Campaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   name         String
-  imageId      String      @db.Uuid
-  image        StoredAsset @relation(fields: [imageId], references: [id], onDelete: Restrict)
+  imageId      String?      @db.Uuid
+  image        StoredAsset? @relation(fields: [imageId], references: [id], onDelete: Restrict)
   width        Float
   height       Float
   feetPerPixel Float       @default(0.078125)
@@ -130,7 +131,19 @@ model Map {
   @@index([imageId])
 }
 
+model EncounterMember {
+  encounterId String @db.Uuid
+  userId String @db.Uuid
+  role CampaignRole
+  encounter Encounter @relation(fields: [encounterId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([encounterId, userId])
+  @@index([userId])
+}
+
 model Encounter {
+  members EncounterMember[]
   id           String    @id @default(uuid()) @db.Uuid
   campaignId   String    @db.Uuid
   campaign     Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
